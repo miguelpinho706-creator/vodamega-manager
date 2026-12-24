@@ -23,7 +23,7 @@ Without Supabase environment variables, the sign-in screen stays in DEMO MODE an
 
 ## Android preview APK
 
-The Android wrapper uses Capacitor. The `Build Android preview APK` workflow builds an installable debug APK without requiring a local Android SDK, saves it as a GitHub Actions artifact for 30 days and publishes it under [GitHub Releases](https://github.com/miguelpinho706-creator/vodamega-manager/releases). It is not a Play Store release. The USSD screen opens the phone dialer with `*162#`; the user must start the call, choose option 7, select a bundle, enter the recipient and confirm manually.
+The Android wrapper uses Capacitor. The `Build Android preview APK` workflow builds an installable debug APK without requiring a local Android SDK, saves it as a GitHub Actions artifact for 30 days and publishes it under [GitHub Releases](https://github.com/miguelpinho706-creator/vodamega-manager/releases). It is not a Play Store release. The transfer screen accepts the recipient number and MB amount, and can copy the recipient for pasting into the USSD menu. It opens the phone dialer with `*162#`; the user must start the call, choose option 7, select the bundle, enter the recipient and confirm manually.
 
 The app's data and price table belongs to each signed-in user and is only a personal reference. It does not configure Vodacom's menu or perform a transfer. In DEMO MODE, price entries are temporary and remain only in the current browser session.
 

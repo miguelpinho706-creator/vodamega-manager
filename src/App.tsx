@@ -62,6 +62,14 @@ function initials(name: string | null | undefined) {
   return (name || 'VM').split(/[ @.]/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('')
 }
 
+function normalizeMozPhone(value: string) {
+  const digits = value.replace(/\D/g, '')
+  const number = digits.startsWith('00') ? digits.slice(2) : digits
+  if (/^2588\d{8}$/.test(number)) return `+${number}`
+  if (/^8\d{8}$/.test(number)) return `+258${number}`
+  return null
+}
+
 function App() {
   const [user, setUser] = useState<User | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
@@ -175,7 +183,7 @@ function App() {
     event.preventDefault()
     setAuthError('')
     if (!supabase) {
-      setAuthError('Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable account registration and login. Use Preview dashboard to explore the interface.')
+      setAuthError('Este APK ainda não está ligado ao Supabase. O registo e o início de sessão reais estão indisponíveis. Use a pré-visualização para explorar o app.')
       return
     }
     setActionBusy(true)
@@ -320,7 +328,7 @@ function App() {
     setNotice('Price removed from your table.')
   }
 
-  async function openUssdMenu() {
+  async function openUssdMenu(recipient: string, dataMb: number) {
     if (!accessActive || !profile?.can_transfer) {
       setNotice('This account is not permitted to open data transfers. Contact an administrator.')
       return
@@ -335,6 +343,7 @@ function App() {
       } else {
         throw new Error('Open this page in the Android app or a phone browser to launch *162#.')
       }
+      setNotice(`Marcador aberto. No menu *162#, escolha a opção 7, selecione ${dataMb} MB, introduza ${recipient} e confirme com a Vodacom.`)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not open the phone dialer.')
     } finally {
@@ -460,9 +469,9 @@ function App() {
             <label className="field-label">Email address<input required type="email" value={formEmail} onChange={(e) => setFormEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" /></label>
             <label className="field-label">Password<div className="password-wrap"><input required type={showPassword ? 'text' : 'password'} value={formPassword} onChange={(e) => setFormPassword(e.target.value)} placeholder="At least 8 characters" minLength={8} autoComplete={showSignup ? 'new-password' : 'current-password'} /><button className="icon-button" type="button" aria-label="Toggle password visibility" onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>
             {authError && <p className="form-error">{authError}</p>}
-            <button className="button button-primary auth-submit" disabled={actionBusy} type="submit">{actionBusy ? 'Please wait…' : showSignup ? 'Create account' : 'Sign in'}<ArrowUpRight size={16} /></button>
+            <button className="button button-primary auth-submit" disabled={actionBusy || !supabase} type="submit">{actionBusy ? 'Please wait…' : !supabase ? 'Conta indisponível' : showSignup ? 'Create account' : 'Sign in'}<ArrowUpRight size={16} /></button>
             <p className="auth-switch">{showSignup ? 'Already have an account?' : 'New to VodaMega?'} <button type="button" onClick={() => { setShowSignup((value) => !value); setAuthError('') }}>{showSignup ? 'Sign in' : 'Create account'}</button></p>
-            {!isSupabaseConfigured && <div className="config-note"><Database size={16} /><span>DEMO MODE · Supabase is not configured. Authentication is unavailable until environment variables are set.</span></div>}
+            {!isSupabaseConfigured && <div className="config-note"><Database size={16} /><span>MODO DE DEMONSTRAÇÃO · Este APK ainda não está ligado ao Supabase. Não é possível criar uma conta real nem iniciar sessão. Use a pré-visualização para explorar o app.</span></div>}
             <div className="auth-divider"><span>OR EXPLORE</span></div>
             <button className="button button-secondary preview-button" type="button" onClick={() => startPreview('user')}>Preview dashboard <ArrowUpRight size={15} /></button>
             <button className="admin-preview-link" type="button" onClick={() => startPreview('admin')}>Preview admin workspace <ShieldCheck size={14} /></button>
@@ -564,7 +573,7 @@ function TransferPage({ active, permitted, opening, onOpen, plans, planForm, set
   active: boolean
   permitted: boolean
   opening: boolean
-  onOpen: () => void
+  onOpen: (recipient: string, dataMb: number) => void
   plans: DataPlan[]
   planForm: { dataMb: string; priceMt: string }
   setPlanForm: (value: { dataMb: string; priceMt: string }) => void
@@ -575,27 +584,59 @@ function TransferPage({ active, permitted, opening, onOpen, plans, planForm, set
   onDelete: (plan: DataPlan) => void
   onCancelEdit: () => void
 }) {
+  const [recipientInput, setRecipientInput] = useState('')
+  const [dataMbInput, setDataMbInput] = useState('')
+  const [copyFeedback, setCopyFeedback] = useState('')
   const allowed = active && permitted
-  return <section className="page-section"><div className="page-heading"><div><div className="eyebrow muted-eyebrow">SHARE THE CONNECTION</div><h1>Data transfer</h1><p>Prepare your transfer, then complete it yourself in the Vodacom USSD menu.</p></div><span className="demo-tag"><i /> DEMO MODE</span></div>
+  const recipient = normalizeMozPhone(recipientInput)
+  const dataMb = Number(dataMbInput)
+  const selectedPlan = plans.find((plan) => plan.data_mb === dataMb)
+
+  async function copyRecipientNumber() {
+    if (!recipient) {
+      setCopyFeedback('Introduza um número moçambicano válido primeiro.')
+      return
+    }
+    if (!navigator.clipboard?.writeText) {
+      setCopyFeedback(`Não foi possível copiar. O número é ${recipient}.`)
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(recipient)
+      setCopyFeedback('Número copiado. Cole-o quando o menu USSD pedir o destinatário.')
+    } catch {
+      setCopyFeedback(`Não foi possível copiar. O número é ${recipient}; introduza-o manualmente.`)
+    }
+  }
+
+  return <section className="page-section"><div className="page-heading"><div><div className="eyebrow muted-eyebrow">PARTILHE A LIGAÇÃO</div><h1>Transferência de dados</h1><p>Prepare os dados aqui e conclua a operação no menu USSD da Vodacom.</p></div><span className="demo-tag"><i /> MODO DEMO</span></div>
     <div className="transfer-layout">
-      <div className="panel transfer-form ussd-panel"><div className="panel-heading"><div><h2>Open Vodacom services</h2><p>Nothing is sent automatically by this app.</p></div><div className="transfer-form-icon"><Smartphone size={18} /></div></div>
+      <div className="panel transfer-form ussd-panel"><div className="panel-heading"><div><h2>Abrir serviços Vodacom</h2><p>A aplicação não envia a transferência automaticamente.</p></div><div className="transfer-form-icon"><Smartphone size={18} /></div></div>
         <div className="ussd-code">*162#</div>
-        <ol className="ussd-steps"><li><span>1</span><div><strong>Open the dialer</strong><small>Tap the button below, then start the call yourself.</small></div></li><li><span>2</span><div><strong>Choose option 7 — Services</strong><small>Follow the options shown by Vodacom.</small></div></li><li><span>3</span><div><strong>Choose MBs, enter the recipient and confirm</strong><small>Review the transfer details on your phone before approving.</small></div></li></ol>
-        <button className="button button-primary transfer-submit" disabled={!allowed || opening} onClick={onOpen}>{opening ? 'Opening dialer…' : 'Open dialer with *162#'}<ArrowUpRight size={15} /></button>
-        {!allowed && <div className="inline-hint"><Shield size={14} />{!active ? 'An active subscription is required.' : 'Transfer permission is disabled for this account.'}</div>}
-        <div className="transfer-info"><CircleHelp size={15} /><span>Vodacom controls availability and the USSD menu. This app cannot verify or report a successful transfer.</span></div>
+        <div className="transfer-inputs">
+          <div className="recipient-entry"><label className="field-label">Número que vai receber<input required type="tel" value={recipientInput} onChange={(event) => { setRecipientInput(event.target.value); setCopyFeedback('') }} placeholder="+258 84 000 0000" autoComplete="tel" /></label><button className="button button-outline copy-number-button" type="button" disabled={!recipient} onClick={() => void copyRecipientNumber()}>Copiar número</button></div>
+          <label className="field-label">Quantidade de dados<div className="amount-input"><input required min="1" step="1" type="number" value={dataMbInput} onChange={(event) => setDataMbInput(event.target.value)} placeholder="Ex.: 500" /><span>MB</span></div></label>
+        </div>
+        {plans.length > 0 && <label className="field-label saved-plan-select">Escolher da minha tabela<select value={selectedPlan ? dataMbInput : ''} onChange={(event) => setDataMbInput(event.target.value)}><option value="">Selecionar pacote guardado</option>{plans.map((plan) => <option key={plan.id} value={plan.data_mb}>{plan.data_mb.toLocaleString()} MB · {plan.price_mt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MT</option>)}</select></label>}
+        {selectedPlan && <div className="selected-plan-note">Preço que registou: <strong>{selectedPlan.price_mt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MT</strong></div>}
+        {copyFeedback && <div className="recipient-copy-feedback" role="status">{copyFeedback}</div>}
+        <ol className="ussd-steps"><li><span>1</span><div><strong>Abra o marcador e inicie a chamada</strong><small>Toque no botão abaixo; confirme a chamada no telemóvel.</small></div></li><li><span>2</span><div><strong>Escolha a opção 7 — Serviços</strong><small>Siga as instruções apresentadas pela Vodacom.</small></div></li><li><span>3</span><div><strong>Escolha {dataMb > 0 ? `${dataMb} MB` : 'a quantidade'}, introduza o destinatário e confirme</strong><small>Se copiou o número acima, cole-o quando o menu pedir.</small></div></li></ol>
+        <button className="button button-primary transfer-submit" disabled={!allowed || opening || !recipient || !Number.isSafeInteger(dataMb) || dataMb <= 0} onClick={() => recipient && dataMb > 0 && onOpen(recipient, dataMb)}>{opening ? 'A abrir o marcador…' : 'Abrir marcador com *162#'}<ArrowUpRight size={15} /></button>
+        {(!recipientInput.trim() || (recipientInput.trim() && !recipient)) && <div className="inline-hint"><Smartphone size={14} />Introduza um número moçambicano válido, por exemplo +258 84 123 4567.</div>}
+        {!allowed && <div className="inline-hint"><Shield size={14} />{!active ? 'É necessária uma conta com acesso ativo.' : 'A permissão de transferência está desativada nesta conta.'}</div>}
+        <div className="transfer-info"><CircleHelp size={15} /><span>O menu e as opções dependem da Vodacom. Esta aplicação não consegue avançar automaticamente no USSD nem confirmar a transferência.</span></div>
       </div>
-      <aside className="transfer-aside"><div className="transfer-illustration"><div className="transfer-circle"><Smartphone size={30} /></div><div className="transfer-route"><span /><span /><span /><ArrowUpRight size={16} /></div><div className="transfer-circle destination"><Smartphone size={30} /></div></div><div className="aside-copy"><div className="eyebrow muted-eyebrow">A QUICK HEADS-UP</div><h3>You stay in control</h3><p>The app opens the dialer with the USSD code only. You choose the service, select the amount, enter the receiving number and confirm with Vodacom.</p><div className="demo-mode-block"><span><Zap size={14} /> DEMO MODE</span><strong>No transfer is simulated or claimed as successful.</strong></div></div></aside>
+      <aside className="transfer-aside"><div className="transfer-illustration"><div className="transfer-circle"><Smartphone size={30} /></div><div className="transfer-route"><span /><span /><span /><ArrowUpRight size={16} /></div><div className="transfer-circle destination"><Smartphone size={30} /></div></div><div className="aside-copy"><div className="eyebrow muted-eyebrow">IMPORTANTE</div><h3>Você confirma no telemóvel</h3><p>O app abre apenas o marcador. O número e a quantidade ficam visíveis nesta página para consultar durante os passos da Vodacom.</p><div className="demo-mode-block"><span><Zap size={14} /> MODO DEMO</span><strong>Nenhuma transferência é feita ou declarada como concluída.</strong></div></div></aside>
     </div>
-    <div className="panel plans-panel"><div className="panel-heading"><div><h2>My data & price table</h2><p>Your own reference list of available megabytes and prices.</p></div><span className="small-status"><Database size={13} /> USER-OWNED</span></div>
+    <div className="panel plans-panel"><div className="panel-heading"><div><h2>A minha tabela de dados e preços</h2><p>A sua lista pessoal dos megabytes e preços disponíveis.</p></div><span className="small-status"><Database size={13} /> PESSOAL</span></div>
       <form className="plan-form" onSubmit={onSave}>
-        <label className="field-label">Data amount<div className="amount-input"><input required min="1" step="1" type="number" value={planForm.dataMb} onChange={(e) => setPlanForm({ ...planForm, dataMb: e.target.value })} placeholder="e.g. 500" /><span>MB</span></div></label>
-        <label className="field-label">Your price<div className="amount-input"><input required min="0" step="0.01" type="number" value={planForm.priceMt} onChange={(e) => setPlanForm({ ...planForm, priceMt: e.target.value })} placeholder="e.g. 50" /><span>MT</span></div></label>
-        <div className="plan-form-actions"><button className="button button-primary" disabled={!active || busy}>{busy ? 'Saving…' : editingPlanId ? 'Save changes' : 'Add to my table'}<Plus size={15} /></button>{editingPlanId && <button className="button button-outline" type="button" onClick={onCancelEdit}>Cancel</button>}</div>
+        <label className="field-label">Quantidade de dados<div className="amount-input"><input required min="1" step="1" type="number" value={planForm.dataMb} onChange={(e) => setPlanForm({ ...planForm, dataMb: e.target.value })} placeholder="Ex.: 500" /><span>MB</span></div></label>
+        <label className="field-label">O seu preço<div className="amount-input"><input required min="0" step="0.01" type="number" value={planForm.priceMt} onChange={(e) => setPlanForm({ ...planForm, priceMt: e.target.value })} placeholder="Ex.: 50" /><span>MT</span></div></label>
+        <div className="plan-form-actions"><button className="button button-primary" disabled={!active || busy}>{busy ? 'A guardar…' : editingPlanId ? 'Guardar alterações' : 'Adicionar à tabela'}<Plus size={15} /></button>{editingPlanId && <button className="button button-outline" type="button" onClick={onCancelEdit}>Cancelar</button>}</div>
       </form>
-      {plans.length ? <div className="plan-list">{plans.map((plan) => <div className="plan-row" key={plan.id}><div className="plan-data"><Database size={16} /><strong>{plan.data_mb.toLocaleString()} MB</strong></div><strong className="plan-price">{plan.price_mt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MT</strong><div className="plan-actions"><button className="icon-button" aria-label={`Edit ${plan.data_mb} MB price`} onClick={() => onEdit(plan)}><Pencil size={15} /></button><button className="icon-button danger-icon" aria-label={`Remove ${plan.data_mb} MB price`} onClick={() => onDelete(plan)}><Trash2 size={15} /></button></div></div>)}</div> : <div className="empty-state plan-empty"><Database size={24} /><strong>Your table is empty</strong><span>Add the MB options and prices available on your own SIM.</span></div>}
-      {!active && <div className="inline-hint"><Shield size={14} />Active account access is required to manage your price table.</div>}
-      <div className="activity-demo-note"><Zap size={13} /> Prices are your own reference and do not change Vodacom's menu or charge your balance.</div>
+      {plans.length ? <div className="plan-list">{plans.map((plan) => <div className="plan-row" key={plan.id}><div className="plan-data"><Database size={16} /><strong>{plan.data_mb.toLocaleString()} MB</strong></div><strong className="plan-price">{plan.price_mt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MT</strong><div className="plan-actions"><button className="icon-button" aria-label={`Editar preço de ${plan.data_mb} MB`} onClick={() => onEdit(plan)}><Pencil size={15} /></button><button className="icon-button danger-icon" aria-label={`Remover preço de ${plan.data_mb} MB`} onClick={() => onDelete(plan)}><Trash2 size={15} /></button></div></div>)}</div> : <div className="empty-state plan-empty"><Database size={24} /><strong>A tabela está vazia</strong><span>Adicione os megabytes e preços disponíveis no seu próprio SIM.</span></div>}
+      {!active && <div className="inline-hint"><Shield size={14} />É necessário ter acesso ativo para gerir a tabela de preços.</div>}
+      <div className="activity-demo-note"><Zap size={13} /> Os preços são uma referência pessoal e não alteram o menu nem o saldo da Vodacom.</div>
     </div>
   </section>
 }
