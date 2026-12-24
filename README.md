@@ -6,7 +6,7 @@ A responsive React and TypeScript workspace for managing Vodacom Mozambique acco
 
 ## Requirements
 
-- Node.js 22.12 or newer
+- Node.js 24 or newer
 - A Supabase project
 - Supabase CLI for applying migrations and deploying Edge Functions
 
