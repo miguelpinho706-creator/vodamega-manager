@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">VodaMega Manager</string>
+    <string name="title_activity_main">VodaMega Manager</string>
+    <string name="package_name">mz.co.vodamega.manager</string>
+    <string name="custom_url_scheme">mz.co.vodamega.manager</string>
+</resources>

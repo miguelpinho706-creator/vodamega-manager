@@ -21,10 +21,27 @@ npm run dev
 
 Without Supabase environment variables, the sign-in screen stays in DEMO MODE and offers a local-only dashboard preview. Preview state is in-memory and is never persisted.
 
+## Android preview APK
+
+The Android wrapper uses Capacitor. The `Build Android preview APK` workflow builds an installable debug APK without requiring a local Android SDK, saves it as a GitHub Actions artifact for 30 days and publishes it under [GitHub Releases](https://github.com/miguelpinho706-creator/vodamega-manager/releases). It is not a Play Store release. The USSD screen opens the phone dialer with `*162#`; the user must start the call, choose option 7, select a bundle, enter the recipient and confirm manually.
+
+The app's data and price table belongs to each signed-in user and is only a personal reference. It does not configure Vodacom's menu or perform a transfer. In DEMO MODE, price entries are temporary and remain only in the current browser session.
+
+To build locally on a computer with Android SDK 37 and Java 21:
+
+```bash
+npm ci
+npm run android:sync
+cd android
+./gradlew assembleDebug
+```
+
+The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
+
 ## Supabase setup
 
 1. Create a Supabase project and configure email/password authentication. Set the desired email-confirmation behavior in the Supabase Auth settings.
-2. Link this project with the Supabase CLI, then apply `supabase/migrations/202612240001_manager_schema.sql`:
+2. Link this project with the Supabase CLI, then apply the database migrations (including the user-owned data-price table):
 
    ```bash
    supabase link --project-ref YOUR_PROJECT_REF

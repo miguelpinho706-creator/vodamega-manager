@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
+import { AppLauncher } from '@capacitor/app-launcher'
+import { Capacitor } from '@capacitor/core'
 import {
   Activity, ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Bell, ChevronDown,
   CircleHelp, Clock3, Database, Download, ExternalLink, Eye,
-  EyeOff, FileClock, Fingerprint, Globe2, History, Home, LogOut, Menu,
+  EyeOff, FileClock, Fingerprint, Globe2, History, Home, LogOut, Menu, Pencil,
   MoreHorizontal, Plus, Search, Settings, Shield, ShieldCheck, Smartphone, Users,
-  Wallet, X, Zap,
+  Trash2, Wallet, X, Zap,
 } from 'lucide-react'
 import type { User } from '@supabase/supabase-js'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
@@ -24,6 +26,7 @@ type Profile = {
 
 type UserRow = Profile
 type ActivityLog = { id: string; action: string; details: Record<string, unknown>; created_at: string; actor_id: string | null }
+type DataPlan = { id: string; user_id: string; data_mb: number; price_mt: number; created_at: string; updated_at: string }
 type Page = 'overview' | 'numbers' | 'transfer' | 'transactions' | 'admin' | 'settings'
 
 const demoProfile: Profile = {
@@ -81,7 +84,11 @@ function App() {
   const [balanceLoading, setBalanceLoading] = useState(false)
   const [balanceMb, setBalanceMb] = useState<number | null>(null)
   const [clock, setClock] = useState(0)
-  const [transferForm, setTransferForm] = useState({ from: '', to: '', amount: '' })
+  const [ussdOpening, setUssdOpening] = useState(false)
+  const [dataPlans, setDataPlans] = useState<DataPlan[]>([])
+  const [planForm, setPlanForm] = useState({ dataMb: '', priceMt: '' })
+  const [editingPlanId, setEditingPlanId] = useState<string | null>(null)
+  const [planBusy, setPlanBusy] = useState(false)
   const [formEmail, setFormEmail] = useState('')
   const [formPhone, setFormPhone] = useState('')
   const [formPassword, setFormPassword] = useState('')
@@ -127,6 +134,11 @@ function App() {
         return
       }
       setProfile(data as Profile)
+      void supabase!.from('data_plans').select('*').eq('user_id', user.id).order('data_mb', { ascending: true }).then(({ data: plans, error: plansError }) => {
+        if (!active) return
+        if (plansError) setNotice(`Couldn't load your price table: ${plansError.message}`)
+        else if (plans) setDataPlans(plans as DataPlan[])
+      })
       void supabase!.from('linked_phone_numbers').select('phone_number').eq('user_id', user.id).then(({ data: numbers }) => {
         if (active && numbers) setPhoneNumbers(numbers.map((item) => item.phone_number))
       })
@@ -193,10 +205,12 @@ function App() {
       setIsPreview(false)
       setProfile(null)
       setUser(null)
+      setDataPlans([])
       setPage('overview')
     } else if (supabase) {
       await supabase.auth.signOut()
       setProfile(null)
+      setDataPlans([])
       setPage('overview')
     }
   }
@@ -207,6 +221,7 @@ function App() {
       ? { ...demoProfile, id: 'preview-admin', email: 'admin.preview@example.com', phone_number: '+258 84 000 0000', role: 'admin' }
       : demoProfile)
     setPhoneNumbers([demoProfile.phone_number!])
+    setDataPlans([])
     setUsers(role === 'admin' ? [
       { ...demoProfile, id: 'preview-1', email: 'amina.matsinhe@example.com', phone_number: '+258 84 234 5678' },
       { ...demoProfile, id: 'preview-2', email: 'paulo.cossa@example.com', phone_number: '+258 86 345 6789', expires_at: new Date(Date.now() - 86400000).toISOString() },
@@ -235,31 +250,95 @@ function App() {
     }
   }
 
-  async function submitTransfer(event: FormEvent<HTMLFormElement>) {
+  async function saveDataPlan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!accessActive || !profile?.can_transfer) {
-      setNotice('This account is not permitted to transfer data. Contact an administrator.')
+    if (!accessActive) {
+      setNotice('Active account access is required to manage your price table.')
       return
     }
-    if (isPreview || !supabase) {
-      setNotice('DEMO MODE: no transfer was sent. Configure an authorized Vodacom integration before making real transfers.')
+    const dataMb = Number(planForm.dataMb)
+    const priceMt = Number(planForm.priceMt)
+    if (!Number.isSafeInteger(dataMb) || dataMb <= 0 || !Number.isFinite(priceMt) || priceMt < 0 || !planForm.priceMt.trim()) {
+      setNotice('Enter a positive whole-number data size and a valid price in meticais.')
       return
     }
-    setActionBusy(true)
+    setPlanBusy(true)
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/vodacom-transfer`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token}` },
-        body: JSON.stringify({ from: transferForm.from, to: transferForm.to, amount_mb: Number(transferForm.amount) }),
-      })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.error || 'The transfer could not be completed.')
-      setNotice('Transfer request submitted.')
+      if (isPreview) {
+        const id = editingPlanId || `preview-plan-${Date.now()}`
+        setDataPlans((plans) => editingPlanId
+          ? plans.map((plan) => plan.id === editingPlanId ? { ...plan, data_mb: dataMb, price_mt: priceMt } : plan)
+          : [...plans, { id, user_id: 'preview-account', data_mb: dataMb, price_mt: priceMt, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }].sort((a, b) => a.data_mb - b.data_mb))
+        setNotice('Price saved in this preview only.')
+      } else if (supabase && user) {
+        const request = editingPlanId
+          ? supabase.from('data_plans').update({ data_mb: dataMb, price_mt: priceMt }).eq('id', editingPlanId).eq('user_id', user.id)
+          : supabase.from('data_plans').insert({ user_id: user.id, data_mb: dataMb, price_mt: priceMt })
+        const { data, error } = await request.select('*').single()
+        if (error) throw error
+        setDataPlans((plans) => editingPlanId
+          ? plans.map((plan) => plan.id === editingPlanId ? data as DataPlan : plan)
+          : [...plans, data as DataPlan].sort((a, b) => a.data_mb - b.data_mb))
+        setNotice(editingPlanId ? 'Price updated.' : 'Price added to your table.')
+      }
+      setPlanForm({ dataMb: '', priceMt: '' })
+      setEditingPlanId(null)
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'The transfer could not be completed.')
+      setNotice(error instanceof Error ? error.message : 'Could not save this price.')
     } finally {
-      setActionBusy(false)
+      setPlanBusy(false)
+    }
+  }
+
+  function editDataPlan(plan: DataPlan) {
+    setEditingPlanId(plan.id)
+    setPlanForm({ dataMb: String(plan.data_mb), priceMt: String(plan.price_mt) })
+  }
+
+  async function deleteDataPlan(plan: DataPlan) {
+    if (!accessActive) {
+      setNotice('Active account access is required to manage your price table.')
+      return
+    }
+    if (!window.confirm(`Remove ${plan.data_mb} MB from your price table?`)) return
+    if (isPreview) {
+      setDataPlans((plans) => plans.filter((item) => item.id !== plan.id))
+      setNotice('Price removed from this preview.')
+      return
+    }
+    if (!supabase || !user) return
+    const { error } = await supabase.from('data_plans').delete().eq('id', plan.id).eq('user_id', user.id)
+    if (error) {
+      setNotice(`Could not remove price: ${error.message}`)
+      return
+    }
+    setDataPlans((plans) => plans.filter((item) => item.id !== plan.id))
+    if (editingPlanId === plan.id) {
+      setEditingPlanId(null)
+      setPlanForm({ dataMb: '', priceMt: '' })
+    }
+    setNotice('Price removed from your table.')
+  }
+
+  async function openUssdMenu() {
+    if (!accessActive || !profile?.can_transfer) {
+      setNotice('This account is not permitted to open data transfers. Contact an administrator.')
+      return
+    }
+    setUssdOpening(true)
+    try {
+      const dialUri = 'tel:*162%23'
+      if (Capacitor.isNativePlatform()) {
+        await AppLauncher.openUrl({ url: dialUri })
+      } else if (/Android|iPhone|iPad/i.test(navigator.userAgent)) {
+        window.location.assign(dialUri)
+      } else {
+        throw new Error('Open this page in the Android app or a phone browser to launch *162#.')
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not open the phone dialer.')
+    } finally {
+      setUssdOpening(false)
     }
   }
 
@@ -425,15 +504,15 @@ function App() {
           <div className="topbar-actions"><div className="environment-badge"><span />{isPreview ? 'PREVIEW' : isSupabaseConfigured ? 'DEMO MODE' : 'DEMO MODE'}</div><button className="notification-button icon-button" aria-label="Notifications" onClick={() => setNotice(expirySoon ? `Your access expires in ${daysLeft} days. Contact an administrator to extend it.` : 'You’re all caught up.')}><Bell size={18} />{expirySoon && <i />}</button><div className="topbar-divider" /><div className="topbar-user">{initials(profile?.email)}<ChevronDown size={14} /></div></div>
         </header>
         <div className="content-wrap">
-          {isPreview && <div className="demo-banner"><span><Zap size={15} /> PREVIEW SESSION</span><p>This is sample interface data only. No account changes or data transfers are sent.</p><button onClick={signOut}>Exit preview</button></div>}
-          {!isPreview && <div className="demo-banner slim"><span><Zap size={15} /> DEMO MODE</span><p>Vodacom services are not connected. Data and transfer activity may be unavailable.</p></div>}
+          {isPreview && <div className="demo-banner"><span><Zap size={15} /> PREVIEW SESSION</span><p>Sample account data only. USSD opens your phone; any real transfer requires your confirmation with the operator.</p><button onClick={signOut}>Exit preview</button></div>}
+          {!isPreview && <div className="demo-banner slim"><span><Zap size={15} /> DEMO MODE</span><p>Live balance is unavailable. USSD transfer is handled by the operator and requires your confirmation.</p></div>}
           {notice && <div className="notice-banner"><span>{notice}</span><button className="icon-button" onClick={() => setNotice('')} aria-label="Dismiss notification"><X size={16} /></button></div>}
           {expirySoon && <div className="expiry-alert"><Clock3 size={17} /><span><strong>Your access expires soon.</strong> You have {daysLeft} {daysLeft === 1 ? 'day' : 'days'} remaining. Contact your administrator to extend access.</span><button onClick={() => setPage('settings')}>View access <ArrowUpRight size={14} /></button></div>}
           {profile?.blocked && <div className="expiry-alert blocked-alert"><Shield size={17} /><span><strong>Account access is suspended.</strong> Contact your administrator for assistance.</span></div>}
 
           {visiblePage === 'overview' && <Overview profile={profile} active={accessActive} daysLeft={daysLeft} numbers={phoneNumbers} transactions={transactions} balanceMb={balanceMb} balanceLoading={balanceLoading} refreshBalance={refreshBalance} setPage={setPage} />}
           {visiblePage === 'numbers' && <NumbersPage numbers={phoneNumbers} active={accessActive} value={numberInput} setValue={setNumberInput} onAdd={addPhone} />}
-          {visiblePage === 'transfer' && <TransferPage numbers={phoneNumbers} active={accessActive} permitted={Boolean(profile?.can_transfer)} form={transferForm} setForm={setTransferForm} onSubmit={submitTransfer} busy={actionBusy} />}
+          {visiblePage === 'transfer' && <TransferPage active={accessActive} permitted={Boolean(profile?.can_transfer)} opening={ussdOpening} onOpen={openUssdMenu} plans={dataPlans} planForm={planForm} setPlanForm={setPlanForm} editingPlanId={editingPlanId} busy={planBusy} onSave={saveDataPlan} onEdit={editDataPlan} onDelete={deleteDataPlan} onCancelEdit={() => { setEditingPlanId(null); setPlanForm({ dataMb: '', priceMt: '' }) }} />}
           {visiblePage === 'transactions' && <TransactionsPage transactions={transactions} />}
           {visiblePage === 'admin' && isAdmin && <AdminPage users={filteredUsers} query={adminSearch} setQuery={setAdminSearch} openCreate={() => setModal('create-user')} onAction={(action, payload) => { void adminAction(action, payload) }} onActivity={openUserActivity} busy={actionBusy} isPreview={isPreview} />}
           {visiblePage === 'settings' && <SettingsPage profile={profile} active={accessActive} daysLeft={daysLeft} onSignOut={signOut} />}
@@ -481,17 +560,42 @@ function NumbersPage({ numbers, active, value, setValue, onAdd }: { numbers: str
   </section>
 }
 
-function TransferPage({ numbers, active, permitted, form, setForm, onSubmit, busy }: { numbers: string[]; active: boolean; permitted: boolean; form: { from: string; to: string; amount: string }; setForm: (value: { from: string; to: string; amount: string }) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; busy: boolean }) {
-  return <section className="page-section"><div className="page-heading"><div><div className="eyebrow muted-eyebrow">SHARE THE CONNECTION</div><h1>Data transfer</h1><p>Send data to another Vodacom Mozambique number.</p></div><span className="demo-tag"><i /> DEMO MODE</span></div>
-    <div className="transfer-layout"><form className="panel transfer-form" onSubmit={onSubmit}><div className="panel-heading"><div><h2>Transfer details</h2><p>Review the details before continuing.</p></div><div className="transfer-form-icon"><ArrowLeftRight size={18} /></div></div>
-      <label className="field-label">From number<div className="select-wrap"><Smartphone size={16} /><select required value={form.from} onChange={(e) => setForm({ ...form, from: e.target.value })}><option value="">Choose a linked number</option>{numbers.map((number) => <option value={number} key={number}>{number}</option>)}</select><ChevronDown size={15} /></div></label>
-      <label className="field-label">Recipient number<input required type="tel" value={form.to} onChange={(e) => setForm({ ...form, to: e.target.value })} placeholder="+258 84 000 0000" /></label>
-      <label className="field-label">Amount to transfer<div className="amount-input"><input required min="1" type="number" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="e.g. 500" /><span>MB</span></div></label>
-      <div className="transfer-info"><CircleHelp size={15} /><span>Availability, fees and transfer limits depend on your Vodacom plan.</span></div>
-      <button className="button button-primary transfer-submit" disabled={!active || !permitted || busy}>{busy ? 'Checking…' : 'Continue to transfer'}<ArrowUpRight size={15} /></button>
-      {(!active || !permitted) && <div className="inline-hint"><Shield size={14} />{!active ? 'An active subscription is required.' : 'Transfer permission is disabled for this account.'}</div>}
-    </form>
-    <aside className="transfer-aside"><div className="transfer-illustration"><div className="transfer-circle"><Smartphone size={30} /></div><div className="transfer-route"><span /><span /><span /><ArrowUpRight size={16} /></div><div className="transfer-circle destination"><Smartphone size={30} /></div></div><div className="aside-copy"><div className="eyebrow muted-eyebrow">A QUICK HEADS-UP</div><h3>Transfers aren't live yet</h3><p>This screen is ready for an authorized Vodacom Mozambique integration. No data will be moved until the official API or approved USSD service is configured.</p><div className="demo-mode-block"><span><Zap size={14} /> DEMO MODE</span><strong>No real transfer will be attempted.</strong></div></div></aside>
+function TransferPage({ active, permitted, opening, onOpen, plans, planForm, setPlanForm, editingPlanId, busy, onSave, onEdit, onDelete, onCancelEdit }: {
+  active: boolean
+  permitted: boolean
+  opening: boolean
+  onOpen: () => void
+  plans: DataPlan[]
+  planForm: { dataMb: string; priceMt: string }
+  setPlanForm: (value: { dataMb: string; priceMt: string }) => void
+  editingPlanId: string | null
+  busy: boolean
+  onSave: (event: FormEvent<HTMLFormElement>) => void
+  onEdit: (plan: DataPlan) => void
+  onDelete: (plan: DataPlan) => void
+  onCancelEdit: () => void
+}) {
+  const allowed = active && permitted
+  return <section className="page-section"><div className="page-heading"><div><div className="eyebrow muted-eyebrow">SHARE THE CONNECTION</div><h1>Data transfer</h1><p>Prepare your transfer, then complete it yourself in the Vodacom USSD menu.</p></div><span className="demo-tag"><i /> DEMO MODE</span></div>
+    <div className="transfer-layout">
+      <div className="panel transfer-form ussd-panel"><div className="panel-heading"><div><h2>Open Vodacom services</h2><p>Nothing is sent automatically by this app.</p></div><div className="transfer-form-icon"><Smartphone size={18} /></div></div>
+        <div className="ussd-code">*162#</div>
+        <ol className="ussd-steps"><li><span>1</span><div><strong>Open the dialer</strong><small>Tap the button below, then start the call yourself.</small></div></li><li><span>2</span><div><strong>Choose option 7 — Services</strong><small>Follow the options shown by Vodacom.</small></div></li><li><span>3</span><div><strong>Choose MBs, enter the recipient and confirm</strong><small>Review the transfer details on your phone before approving.</small></div></li></ol>
+        <button className="button button-primary transfer-submit" disabled={!allowed || opening} onClick={onOpen}>{opening ? 'Opening dialer…' : 'Open dialer with *162#'}<ArrowUpRight size={15} /></button>
+        {!allowed && <div className="inline-hint"><Shield size={14} />{!active ? 'An active subscription is required.' : 'Transfer permission is disabled for this account.'}</div>}
+        <div className="transfer-info"><CircleHelp size={15} /><span>Vodacom controls availability and the USSD menu. This app cannot verify or report a successful transfer.</span></div>
+      </div>
+      <aside className="transfer-aside"><div className="transfer-illustration"><div className="transfer-circle"><Smartphone size={30} /></div><div className="transfer-route"><span /><span /><span /><ArrowUpRight size={16} /></div><div className="transfer-circle destination"><Smartphone size={30} /></div></div><div className="aside-copy"><div className="eyebrow muted-eyebrow">A QUICK HEADS-UP</div><h3>You stay in control</h3><p>The app opens the dialer with the USSD code only. You choose the service, select the amount, enter the receiving number and confirm with Vodacom.</p><div className="demo-mode-block"><span><Zap size={14} /> DEMO MODE</span><strong>No transfer is simulated or claimed as successful.</strong></div></div></aside>
+    </div>
+    <div className="panel plans-panel"><div className="panel-heading"><div><h2>My data & price table</h2><p>Your own reference list of available megabytes and prices.</p></div><span className="small-status"><Database size={13} /> USER-OWNED</span></div>
+      <form className="plan-form" onSubmit={onSave}>
+        <label className="field-label">Data amount<div className="amount-input"><input required min="1" step="1" type="number" value={planForm.dataMb} onChange={(e) => setPlanForm({ ...planForm, dataMb: e.target.value })} placeholder="e.g. 500" /><span>MB</span></div></label>
+        <label className="field-label">Your price<div className="amount-input"><input required min="0" step="0.01" type="number" value={planForm.priceMt} onChange={(e) => setPlanForm({ ...planForm, priceMt: e.target.value })} placeholder="e.g. 50" /><span>MT</span></div></label>
+        <div className="plan-form-actions"><button className="button button-primary" disabled={!active || busy}>{busy ? 'Saving…' : editingPlanId ? 'Save changes' : 'Add to my table'}<Plus size={15} /></button>{editingPlanId && <button className="button button-outline" type="button" onClick={onCancelEdit}>Cancel</button>}</div>
+      </form>
+      {plans.length ? <div className="plan-list">{plans.map((plan) => <div className="plan-row" key={plan.id}><div className="plan-data"><Database size={16} /><strong>{plan.data_mb.toLocaleString()} MB</strong></div><strong className="plan-price">{plan.price_mt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MT</strong><div className="plan-actions"><button className="icon-button" aria-label={`Edit ${plan.data_mb} MB price`} onClick={() => onEdit(plan)}><Pencil size={15} /></button><button className="icon-button danger-icon" aria-label={`Remove ${plan.data_mb} MB price`} onClick={() => onDelete(plan)}><Trash2 size={15} /></button></div></div>)}</div> : <div className="empty-state plan-empty"><Database size={24} /><strong>Your table is empty</strong><span>Add the MB options and prices available on your own SIM.</span></div>}
+      {!active && <div className="inline-hint"><Shield size={14} />Active account access is required to manage your price table.</div>}
+      <div className="activity-demo-note"><Zap size={13} /> Prices are your own reference and do not change Vodacom's menu or charge your balance.</div>
     </div>
   </section>
 }
