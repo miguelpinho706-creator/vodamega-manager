@@ -1,0 +1,8 @@
+[functions.admin-users]
+verify_jwt = true
+
+[functions.vodacom-transfer]
+verify_jwt = true
+
+[functions.vodacom-balance]
+verify_jwt = true
